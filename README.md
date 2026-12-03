@@ -8,7 +8,7 @@ BranChat is a full-stack chat application built around one simple idea: a conver
 
 - 🌿 **Branch conversations** without losing the original thread.
 - 🧠 **Chrome Built-in AI** for supported on-device workflows.
-- 🔁 **Server-side Gemini fallback** when local AI is unavailable.
+- 🔁 **Server-side Gemini fallback** only after the user opts in.
 - 🔐 **JWT authentication, rate limiting, security headers and validation**.
 - 💾 **MongoDB persistence** for users, conversations, messages and branches.
 - ⚡ **Streaming responses** for a responsive chat experience.
@@ -71,7 +71,7 @@ BranChat/
 - npm
 - MongoDB
 - Google Chrome for Chrome Built-in AI features
-- Gemini API key when server-side fallback is enabled
+- Gemini API key when server-side fallback is configured
 - Elasticsearch only when semantic memory is enabled
 
 ## Local development
@@ -108,7 +108,14 @@ npm install
 copy .env.example .env
 ```
 
-Set `VITE_API_URL` to the backend API URL used by your environment.
+Set `VITE_API_URL` to the backend API URL used by your environment. Keep
+`VITE_DEMO_MODE=false` for normal use; demo mode uses temporary local mock data
+and is intended only for trying the interface without a backend.
+
+BranChat tries supported on-device Chrome AI first. If it is unavailable, the
+app asks before sending conversation content to the backend Gemini provider.
+That choice is saved in Settings and can be revoked there. Branch creation,
+messages, and merges require the backend and are persisted in MongoDB.
 
 ### 4. Run
 

@@ -62,12 +62,12 @@ export function MarkdownRenderer({ content, className = '' }: MarkdownRendererPr
         );
       }
       // Unordered lists
-      else if (trimmedLine.match(/^[\*\-\+]\s+/)) {
+      else if (trimmedLine.match(/^[*+-]\s+/)) {
         const listItems = [];
         let j = i;
         
-        while (j < lines.length && lines[j].trim().match(/^[\*\-\+]\s+/)) {
-          const itemText = lines[j].trim().replace(/^[\*\-\+]\s+/, '');
+        while (j < lines.length && lines[j].trim().match(/^[*+-]\s+/)) {
+        const itemText = lines[j].trim().replace(/^[*+-]\s+/, '');
           listItems.push(
             <li key={`li-${currentIndex++}`} className="mb-1">
               {parseInlineMarkdown(itemText)}

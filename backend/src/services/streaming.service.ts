@@ -255,7 +255,8 @@ export class StreamingService {
       metrics.endTime = new Date();
       metrics.duration = metrics.endTime.getTime() - metrics.startTime.getTime();
 
-      this.sendStructuredError(clientId, 'stream_failed', error, {
+      const streamError = error instanceof Error ? error : new Error(String(error));
+      this.sendStructuredError(clientId, 'stream_failed', streamError, {
         tokensSent: metrics.tokensSent,
         bytesTransferred: metrics.bytesTransferred,
         duration: metrics.duration
@@ -414,7 +415,11 @@ export class StreamingService {
   /**
    * Enhanced event sending with error handling
    */
-  private sendEvent(clientId: string, eventType: string, data: any): void {
+  sendCustomEvent(clientId: string, eventType: string, data: unknown): void {
+    this.sendEvent(clientId, eventType, data);
+  }
+
+  private sendEvent(clientId: string, eventType: string, data: unknown): void {
     const client = this.clients.get(clientId);
     if (!client || !client.isConnected) {
       return;

@@ -131,6 +131,12 @@ router.post(
       .optional()
       .isIn(['user', 'assistant', 'system'])
       .withMessage('Role must be one of: user, assistant, system'),
+    body('clientGeneratedResponse')
+      .optional()
+      .isString()
+      .trim()
+      .isLength({ min: 1, max: 50000 })
+      .withMessage('Client-generated response must be a string between 1 and 50000 characters'),
   ],
   validationMiddleware,
   conversationsController.addMessage.bind(conversationsController)

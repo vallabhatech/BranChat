@@ -8,7 +8,7 @@ export interface TokenUsage {
   promptTokens?: number;
   completionTokens?: number;
   model: string;
-  operation: 'chat' | 'summarize' | 'embedding';
+  operation: 'chat' | 'summarize' | 'embedding' | 'write';
   userId?: string;
   timestamp: Date;
 }
@@ -347,7 +347,7 @@ class MetricsService {
     );
 
     const chatTokens = relevantUsage
-      .filter(u => u.operation === 'chat')
+      .filter(u => u.operation === 'chat' || u.operation === 'write')
       .reduce((sum, u) => sum + u.totalTokens, 0);
 
     const summarizeTokens = relevantUsage

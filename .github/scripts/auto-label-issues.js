@@ -170,55 +170,49 @@ async function fetchIssues(github, context, config) {
   log(`Fetching issues with query: ${query}`);
   
   while (true) {
-    try {
-      // Use search API instead of listForRepo to support query parameters
-      const response = await github.rest.search.issuesAndPullRequests({
-        q: query,
-        per_page: perPage,
-        page: page,
-        sort: 'created',
-        order: 'desc'
-      });
-      
-      if (response.data.items.length === 0) {
-        break;
-      }
-      
-      // Filter out pull requests (search API returns both)
-      const issueItems = response.data.items.filter(item => !item.pull_request);
-      issues.push(...issueItems);
-      
-      log(`Fetched ${issueItems.length} issues (page ${page})`);
-      
-      // Check if we've reached the limit
-      if (config.limit > 0 && issues.length >= config.limit) {
-        log(`Reached limit of ${config.limit} issues`);
-        break;
-      }
-      
-      // Check if we've fetched all available issues
-      if (response.data.items.length < perPage) {
-        log(`Fetched all available issues (${response.data.total_count} total)`);
-        break;
-      }
-      
-      page++;
-      
-      // Small delay to avoid rate limiting
-      await new Promise(resolve => setTimeout(resolve, 500));
-      
-    } catch (error) {
-      log(`Error fetching issues: ${error.message}`, 'error');
-      
-      // Retry logic
-      if (page <= config.maxRetries) {
-        log(`Retrying (attempt ${page}/${config.maxRetries})`, 'warn');
+    let response;
+    let attempts = 0;
+    const maxAttempts = Math.max(1, config.maxRetries || 1);
+    while (!response) {
+      try {
+        // Use search API instead of listForRepo to support query parameters
+        response = await github.rest.search.issuesAndPullRequests({
+          q: query,
+          per_page: perPage,
+          page,
+          sort: 'created',
+          order: 'desc'
+        });
+      } catch (error) {
+        attempts++;
+        log(`Error fetching page ${page}: ${error instanceof Error ? error.message : String(error)}`, 'error');
+        if (attempts >= maxAttempts) throw error;
+
+        log(`Retrying page ${page} (attempt ${attempts + 1}/${maxAttempts})`, 'warn');
         await new Promise(resolve => setTimeout(resolve, config.retryDelay));
-        continue;
-      } else {
-        throw error;
       }
     }
+
+    if (response.data.items.length === 0) break;
+
+    // Filter out pull requests (search API returns both).
+    const issueItems = response.data.items.filter(item => !item.pull_request);
+    issues.push(...issueItems);
+    log(`Fetched ${issueItems.length} issues (page ${page})`);
+
+    if (config.limit > 0 && issues.length >= config.limit) {
+      issues.length = config.limit;
+      log(`Reached limit of ${config.limit} issues`);
+      break;
+    }
+
+    if (response.data.items.length < perPage) {
+      log(`Fetched all available issues (${response.data.total_count} total)`);
+      break;
+    }
+
+    page++;
+    await new Promise(resolve => setTimeout(resolve, 500));
   }
   
   return issues;
@@ -243,7 +237,7 @@ async function applyLabels(github, context, config, issueNumber, labels) {
     
     log(`Applied labels to #${issueNumber}: ${labels.join(', ')}`);
   } catch (error) {
-    log(`Error applying labels to #${issueNumber}: ${error.message}`, 'error');
+    log(`Error applying labels to #${issueNumber}: ${error instanceof Error ? error.message : String(error)}`, 'error');
   }
 }
 
@@ -268,7 +262,7 @@ async function removeLabel(github, context, config, issueNumber, label) {
   } catch (error) {
     // Ignore error if label doesn't exist
     if (error.status !== 404) {
-      log(`Error removing label from #${issueNumber}: ${error.message}`, 'error');
+      log(`Error removing label from #${issueNumber}: ${error instanceof Error ? error.message : String(error)}`, 'error');
     }
   }
 }
