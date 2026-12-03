@@ -1,6 +1,22 @@
 import { Message, Conversation } from '../types';
+import { chromeAI } from './chromeAI';
+import { requestCloudFallbackConsent } from './privacySettings';
 
-const API_BASE_URL = (import.meta.env.VITE_API_URL) + '/api';
+const API_BASE_URL = `${import.meta.env.VITE_API_URL || 'http://localhost:3001'}/api`;
+const DEMO_MODE = import.meta.env.VITE_DEMO_MODE === 'true';
+const ENABLE_CHROME_AI = import.meta.env.VITE_ENABLE_CHROME_AI !== 'false';
+
+function isBackendUnavailable(error: unknown): boolean {
+  return error instanceof TypeError || (error instanceof Error && error.message === 'API_FALLBACK');
+}
+
+function throwForFailedResponse(response: Response): void {
+  if (!response.ok) {
+    const error = new Error(`Backend request failed (${response.status})`);
+    if (response.status >= 500) error.message = 'API_FALLBACK';
+    throw error;
+  }
+}
 
 // Get auth token
 function getAuthToken(): string | null {
@@ -48,8 +64,9 @@ export const conversationStorage = {
       const response = await fetch(`${API_BASE_URL}/conversations`, {
         headers: getAuthHeaders(),
       });
+      throwForFailedResponse(response);
 
-      if (response.ok) {
+      {
         const result = await response.json();
         if (result.success && result.data?.data) {
           const conversations = result.data.data.map((conv: any) => ({
@@ -73,11 +90,11 @@ export const conversationStorage = {
         }
       }
       
-      // Fallback to localStorage
-      return this.getConversationsFromStorage();
+      throw new Error('Unexpected response while loading conversations');
     } catch (error) {
       console.error('Error loading conversations from backend:', error);
-      return this.getConversationsFromStorage();
+      if (DEMO_MODE && isBackendUnavailable(error)) return this.getConversationsFromStorage();
+      throw error;
     }
   },
 
@@ -108,6 +125,7 @@ export const conversationStorage = {
           usePreviousKnowledge
         }),
       });
+      throwForFailedResponse(response);
 
       if (response.ok) {
         const result = await response.json();
@@ -132,8 +150,10 @@ export const conversationStorage = {
       throw new Error('Failed to create conversation');
     } catch (error) {
       console.error('Error creating conversation:', error);
+
+      if (!DEMO_MODE || !isBackendUnavailable(error)) throw error;
       
-      // Fallback: create locally
+      // Explicit demo mode keeps demo conversations local.
       const conversation: Conversation = {
         id: 'local_' + Date.now(),
         user_id: getCurrentUserId(),
@@ -173,6 +193,7 @@ export const conversationStorage = {
       const response = await fetch(`${API_BASE_URL}/conversations/${conversationId}`, {
         headers: getAuthHeaders(),
       });
+      throwForFailedResponse(response);
 
       if (response.ok) {
         const result = await response.json();
@@ -195,13 +216,14 @@ export const conversationStorage = {
         }
       }
       
-      // Fallback to localStorage
-      const conversations = this.getConversationsFromStorage();
-      return conversations.find((c: Conversation) => c.id === conversationId) || null;
+      throw new Error('Unexpected response while loading conversation');
     } catch (error) {
       console.error('Error loading conversation:', error);
-      const conversations = this.getConversationsFromStorage();
-      return conversations.find((c: Conversation) => c.id === conversationId) || null;
+      if (DEMO_MODE && isBackendUnavailable(error)) {
+        const conversations = this.getConversationsFromStorage();
+        return conversations.find((c: Conversation) => c.id === conversationId) || null;
+      }
+      throw error;
     }
   },
 
@@ -249,6 +271,7 @@ export const conversationStorage = {
         headers: getAuthHeaders(),
         body: JSON.stringify({ title: newTitle }),
       });
+      throwForFailedResponse(response);
 
       if (response.ok) {
         const result = await response.json();
@@ -261,6 +284,8 @@ export const conversationStorage = {
       throw new Error('Failed to rename conversation');
     } catch (error) {
       console.error('Error renaming conversation:', error);
+
+      if (!DEMO_MODE || !isBackendUnavailable(error)) return false;
       
       // Fallback: update locally
       const conversations = this.getConversationsFromStorage();
@@ -287,6 +312,7 @@ export const conversationStorage = {
         method: 'DELETE',
         headers: getAuthHeaders(),
       });
+      throwForFailedResponse(response);
 
       if (response.ok) {
         const result = await response.json();
@@ -301,6 +327,8 @@ export const conversationStorage = {
       throw new Error('Failed to delete conversation');
     } catch (error) {
       console.error('Error deleting conversation:', error);
+
+      if (!DEMO_MODE || !isBackendUnavailable(error)) return false;
       
       // Fallback: delete locally
       const conversations = this.getConversationsFromStorage();
@@ -336,8 +364,9 @@ export const messageStorage = {
       const response = await fetch(`${API_BASE_URL}/conversations/${conversationId}`, {
         headers: getAuthHeaders(),
       });
+      throwForFailedResponse(response);
 
-      if (response.ok) {
+      {
         const result = await response.json();
         if (result.success && result.data?.messages?.data) {
           const messages = result.data.messages.data.map((msg: any) => ({
@@ -358,11 +387,11 @@ export const messageStorage = {
         }
       }
       
-      // Fallback to localStorage
-      return this.getMessagesFromStorage(conversationId);
+      throw new Error('Unexpected response while loading messages');
     } catch (error) {
       console.error('Error loading messages from backend:', error);
-      return this.getMessagesFromStorage(conversationId);
+      if (DEMO_MODE && isBackendUnavailable(error)) return this.getMessagesFromStorage(conversationId);
+      throw error;
     }
   },
 
@@ -400,6 +429,19 @@ export const messageStorage = {
   // Add a message to conversation via backend with optional SubChat context and previous knowledge
   async addMessage(conversationId: string, content: string, role: 'user' | 'assistant' | 'system' = 'user', subChatContext?: string, previousKnowledgeContext?: string): Promise<{ userMessage: Message; assistantMessage?: Message } | null> {
     try {
+      let clientGeneratedResponse: string | undefined;
+      if (role === 'user' && ENABLE_CHROME_AI) {
+        try {
+          clientGeneratedResponse = await chromeAI.generateResponse(content) || undefined;
+        } catch (error) {
+          console.warn('On-device AI could not generate a response:', error);
+        }
+      }
+
+      if (role === 'user' && !clientGeneratedResponse && !requestCloudFallbackConsent()) {
+        throw new Error('Cloud AI fallback was not approved. Your message was not sent.');
+      }
+
       const response = await fetch(`${API_BASE_URL}/conversations/${conversationId}/messages`, {
         method: 'POST',
         headers: getAuthHeaders(),
@@ -407,11 +449,13 @@ export const messageStorage = {
           content, 
           role,
           subChatContext: subChatContext || null,
-          previousKnowledgeContext: previousKnowledgeContext || null
+          previousKnowledgeContext: previousKnowledgeContext || null,
+          clientGeneratedResponse,
         }),
       });
+      throwForFailedResponse(response);
 
-      if (response.ok) {
+      {
         const result = await response.json();
         if (result.success && result.data) {
           const userMessage: Message = {
@@ -442,26 +486,17 @@ export const messageStorage = {
         }
       }
       
-      throw new Error('Failed to add message');
+      throw new Error('Unexpected response while saving message');
     } catch (error) {
       console.error('Error adding message:', error);
+
+      if (!DEMO_MODE || !isBackendUnavailable(error)) throw error;
       
-      // Fallback: add locally
-      const message: Message = {
-        id: 'local_' + Date.now(),
-        conversation_id: conversationId,
-        role,
-        content,
-        is_summary: false,
-        summary_details: null,
-        created_at: new Date().toISOString(),
-      };
-      
-      const messages = this.getMessagesFromStorage(conversationId);
-      messages.push(message);
-      this.saveMessagesToStorage(conversationId, messages);
-      
-      return { userMessage: message };
+      // Explicit demo mode is the only path that creates temporary messages.
+      const { mockApi } = await import('./mockApi');
+      const { data } = await mockApi.sendMessage(conversationId, content);
+      return data;
+
     }
   }
 };

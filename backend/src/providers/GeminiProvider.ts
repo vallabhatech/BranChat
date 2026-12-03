@@ -8,7 +8,7 @@
 import { GoogleGenerativeAI, GenerativeModel, Content } from '@google/generative-ai';
 import { config } from '../config/environment';
 import { logger } from '../utils/logger';
-import { metricsService } from './metrics.service';
+import { metricsService } from '../services/metrics.service';
 import { 
   AIProvider, 
   AIMessage, 
@@ -356,7 +356,10 @@ Please respond with valid JSON only:`;
   /**
    * Log token usage for metrics
    */
-  private logTokenUsage(tokens: number, operation: string): void {
+  private logTokenUsage(
+    tokens: number,
+    operation: 'chat' | 'summarize' | 'embedding' | 'write'
+  ): void {
     metricsService.logTokenUsage({
       totalTokens: tokens,
       model: config.gemini.model,

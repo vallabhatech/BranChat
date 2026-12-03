@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { X, Settings, Download, Trash2, Database, Bell, Globe, Moon, Sun } from 'lucide-react';
 import { useTheme } from '../../contexts/ThemeContext';
+import { hasCloudFallbackConsent, setCloudFallbackConsent } from '../../lib/privacySettings';
 
 interface GeneralSettingsModalProps {
   isOpen: boolean;
@@ -9,6 +10,7 @@ interface GeneralSettingsModalProps {
 
 export function GeneralSettingsModal({ isOpen, onClose }: GeneralSettingsModalProps) {
   const { theme, toggleTheme } = useTheme();
+  const [cloudFallbackAllowed, setCloudFallbackAllowed] = useState(hasCloudFallbackConsent);
   const [settings, setSettings] = useState({
     language: 'en-US',
     autoSave: true,
@@ -231,6 +233,35 @@ export function GeneralSettingsModal({ isOpen, onClose }: GeneralSettingsModalPr
                   <div className="w-11 h-6 bg-gray-200 peer-focus:outline-none peer-focus:ring-4 peer-focus:ring-[#10a37f]/20 dark:peer-focus:ring-[#10a37f]/20 rounded-full peer dark:bg-gray-700 peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all dark:border-gray-600 peer-checked:bg-[#10a37f]"></div>
                 </label>
               </div>
+            </div>
+          </div>
+
+          {/* Privacy */}
+          <div>
+            <div className="flex items-center gap-2 mb-4">
+              <Database size={20} className="text-gray-600 dark:text-gray-400" />
+              <h3 className="text-lg font-medium text-gray-900 dark:text-white">Privacy</h3>
+            </div>
+            <div className="flex items-center justify-between gap-4">
+              <div>
+                <div className="font-medium text-gray-900 dark:text-white">Allow cloud AI fallback</div>
+                <div className="text-sm text-gray-500 dark:text-gray-400">
+                  When on-device AI is unavailable, send messages and relevant chat context to the configured Gemini provider.
+                </div>
+              </div>
+              <label className="relative inline-flex shrink-0 items-center cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={cloudFallbackAllowed}
+                  onChange={(event) => {
+                    const allowed = event.target.checked;
+                    setCloudFallbackAllowed(allowed);
+                    setCloudFallbackConsent(allowed);
+                  }}
+                  className="sr-only peer"
+                />
+                <div className="w-11 h-6 bg-gray-200 peer-focus:outline-none peer-focus:ring-4 peer-focus:ring-[#10a37f]/20 rounded-full peer dark:bg-gray-700 peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-[#10a37f]" />
+              </label>
             </div>
           </div>
 
