@@ -1,10 +1,22 @@
 import { Conversation, Message, Summary } from '../types';
-import { chromeAI } from './chromeAI';
+import { requestCloudFallbackConsent } from './privacySettings';
+
+interface ApiChatMessage {
+  id: string;
+  role: Message['role'];
+  content: string;
+  createdAt?: string;
+  metadata?: Message['metadata'];
+}
 
 // API service with Chrome Built-in AI integration
 class ApiService {
   private baseUrl = (import.meta.env.VITE_API_URL || 'http://localhost:3001') + '/api';
-  private enableChromeAI = (import.meta.env.VITE_ENABLE_CHROME_AI as string) !== 'false';
+  private demoMode = import.meta.env.VITE_DEMO_MODE === 'true';
+
+  private shouldUseMock(error: unknown): boolean {
+    return this.demoMode && error instanceof Error && error.message === 'API_FALLBACK';
+  }
 
   private getToken() {
     return localStorage.getItem('token') || localStorage.getItem('guestToken');
@@ -28,7 +40,7 @@ class ApiService {
 
       if (!response.ok) {
         // If backend is not available, throw fallback error
-        if (response.status === 404 || response.status >= 500) {
+        if (response.status >= 500) {
           throw new Error('API_FALLBACK');
         }
         throw new Error(`HTTP ${response.status}: ${response.statusText}`);
@@ -37,7 +49,7 @@ class ApiService {
       return await response.json();
     } catch (error) {
       // Network errors or CORS issues indicate backend unavailable
-      if (error instanceof TypeError || (error as any).name === 'NetworkError') {
+      if (error instanceof TypeError || (error instanceof Error && error.name === 'NetworkError')) {
         throw new Error('API_FALLBACK');
       }
       throw error;
@@ -49,7 +61,7 @@ class ApiService {
     try {
       return await this.request('/conversations');
     } catch (error) {
-      if (error instanceof Error && error.message === 'API_FALLBACK') {
+      if (this.shouldUseMock(error)) {
         const { mockApi } = await import('../lib/mockApi');
         return await mockApi.getConversations();
       }
@@ -61,7 +73,7 @@ class ApiService {
     try {
       return await this.request(`/conversations/${id}`);
     } catch (error) {
-      if (error instanceof Error && error.message === 'API_FALLBACK') {
+      if (this.shouldUseMock(error)) {
         const { mockApi } = await import('../lib/mockApi');
         return await mockApi.getConversation(id);
       }
@@ -73,7 +85,7 @@ class ApiService {
     try {
       return await this.request(`/conversations/${conversationId}/messages`);
     } catch (error) {
-      if (error instanceof Error && error.message === 'API_FALLBACK') {
+      if (this.shouldUseMock(error)) {
         const { mockApi } = await import('../lib/mockApi');
         const mockResult = await mockApi.getConversation(conversationId);
         return mockResult.data.messages;
@@ -89,7 +101,7 @@ class ApiService {
         body: JSON.stringify(data),
       });
     } catch (error) {
-      if (error instanceof Error && error.message === 'API_FALLBACK') {
+      if (this.shouldUseMock(error)) {
         const { mockApi } = await import('../lib/mockApi');
         return await mockApi.createConversation(data);
       }
@@ -97,66 +109,11 @@ class ApiService {
     }
   }
 
-  async sendMessage(conversationId: string, content: string): Promise<{ data: { userMessage: Message; assistantMessage: Message } }> {
-        
-    // ============================================================
-    // CHROME BUILT-IN AI - PROMPT API
-    // ============================================================
-    // Try Chrome's Prompt API first for privacy-first, on-device processing
-    // This is the PRIMARY method for generating conversation responses
-    // Benefits: Privacy (on-device), Speed (no network), Cost (free), Offline capable
-    if (this.enableChromeAI) {
-            const aiResponse = await chromeAI.generateResponse(content);
-      
-      if (aiResponse) {
-                // Create message objects for Chrome AI response
-        const userMessage: Message = {
-          id: `user-${Date.now()}`,
-          conversation_id: conversationId,
-          role: 'user',
-          content,
-          is_summary: false,
-          summary_details: null,
-          created_at: new Date().toISOString(),
-        };
-        
-        const assistantMessage: Message = {
-          id: `assistant-${Date.now()}`,
-          conversation_id: conversationId,
-          role: 'assistant',
-          content: aiResponse,
-          is_summary: false,
-          summary_details: null,
-          created_at: new Date().toISOString(),
-          metadata: {
-            model: 'gemini-nano',
-          },
-        };
-        
-        return {
-          data: {
-            userMessage,
-            assistantMessage,
-          },
-        };
-      }
-          }
-    
-    // Fallback to backend API
-    try {
-            const result = await this.request<{ data: { userMessage: Message; assistantMessage: Message } }>(`/conversations/${conversationId}/messages`, {
-        method: 'POST',
-        body: JSON.stringify({ content, role: 'user' }),
-      });
-            return result;
-    } catch (error) {
-            if (error instanceof Error && error.message === 'API_FALLBACK') {
-                const { mockApi } = await import('../lib/mockApi');
-        const mockResult = await mockApi.sendMessage(conversationId, content);
-                return mockResult;
-      }
-            throw error;
-    }
+  async sendMessage(conversationId: string, content: string): Promise<{ data: { userMessage: Message; assistantMessage?: Message } }> {
+    const { messageStorage } = await import('./conversationStorage');
+    const result = await messageStorage.addMessage(conversationId, content);
+    if (!result) throw new Error('The message was not saved.');
+    return { data: result };
   }
 
   // Sub-chats
@@ -167,55 +124,22 @@ class ApiService {
     });
   }
 
-  async sendSubChatMessage(subChatId: string, content: string): Promise<{ data: { userMessage: Message; assistantMessage: Message } }> {
+  async sendSubChatMessage(subChatId: string, content: string): Promise<{ data: { userMessage: ApiChatMessage; assistantMessage: ApiChatMessage | null } }> {
+    if (!requestCloudFallbackConsent()) {
+      throw new Error('Cloud AI fallback was not approved. Your message was not sent.');
+    }
     return this.request(`/subchats/${subChatId}/messages`, {
       method: 'POST',
       body: JSON.stringify({ content, role: 'user' }),
     });
   }
 
-  async mergeSubChat(subChatId: string): Promise<{ data: { summary: { summary: string; fullSummary?: string }; injectedMessage: { id: string } } }> {
-    // ============================================================
-    // CHROME BUILT-IN AI - SUMMARIZER API
-    // ============================================================
-    // Try Chrome's Summarizer API first for branch consolidation
-    // This automatically creates key-points summaries of branch discussions
-    // Benefits: Automatic (no manual work), Fast (instant), Private (on-device)
-    if (this.enableChromeAI) {
-            
-      try {
-        // Get subchat messages to summarize
-        const subchatData = await this.request<{ data: { messages: Message[] } }>(`/subchats/${subChatId}`);
-        const messages = subchatData.data.messages;
-        
-        // Combine messages into text for summarization
-        const conversationText = messages
-          .map(m => `${m.role === 'user' ? 'User' : 'Assistant'}: ${m.content}`)
-          .join('\n\n');
-        
-        const summary = await chromeAI.summarize(conversationText, {
-          type: 'key-points',
-          length: 'medium',
-        });
-        
-        if (summary) {
-                    return {
-            data: {
-              summary: {
-                summary,
-                fullSummary: summary,
-              },
-              injectedMessage: {
-                id: `summary-${Date.now()}`,
-              },
-            },
-          };
-        }
-      } catch (error) {
-              }
+  async mergeSubChat(subChatId: string): Promise<{ data: { summary: { summary: string; fullSummary?: string; keywords?: string[]; actions?: string[]; artifacts?: string[] }; injectedMessage: { id: string; content?: string } } }> {
+    // The backend owns persistence and merge status. Keeping the operation
+    // server-side prevents a local-only summary from looking like a saved merge.
+    if (!requestCloudFallbackConsent()) {
+      throw new Error('Cloud AI fallback was not approved. The branch was not merged.');
     }
-    
-    // Fallback to backend API
     return this.request(`/subchats/${subChatId}/merge`, {
       method: 'POST',
     });
@@ -241,7 +165,7 @@ class ApiService {
         body: JSON.stringify({ email, password, name }),
       });
     } catch (error) {
-      if (error instanceof Error && error.message === 'API_FALLBACK') {
+      if (this.shouldUseMock(error)) {
         const { mockAuth } = await import('../lib/mockApi');
         return await mockAuth.register(email, password, name);
       }
@@ -256,7 +180,7 @@ class ApiService {
         body: JSON.stringify({ email, password }),
       });
     } catch (error) {
-      if (error instanceof Error && error.message === 'API_FALLBACK') {
+      if (this.shouldUseMock(error)) {
         const { mockAuth } = await import('../lib/mockApi');
         return await mockAuth.login(email, password);
       }
@@ -270,7 +194,7 @@ class ApiService {
         method: 'POST',
       });
     } catch (error) {
-      if (error instanceof Error && error.message === 'API_FALLBACK') {
+      if (this.shouldUseMock(error)) {
         const { mockAuth } = await import('../lib/mockApi');
         return await mockAuth.createGuestToken();
       }
@@ -282,7 +206,7 @@ class ApiService {
     try {
       return await this.request('/auth/me');
     } catch (error) {
-      if (error instanceof Error && error.message === 'API_FALLBACK') {
+      if (this.shouldUseMock(error)) {
         const { mockAuth } = await import('../lib/mockApi');
         return await mockAuth.getCurrentUser();
       }
@@ -296,7 +220,7 @@ class ApiService {
         method: 'POST',
       });
     } catch (error) {
-      if (error instanceof Error && error.message === 'API_FALLBACK') {
+      if (this.shouldUseMock(error)) {
         // For mock API, just return success
         return { success: true };
       }
@@ -307,17 +231,17 @@ class ApiService {
   // AI Search
   async searchQuery(query: string): Promise<{ response: string; query: string; timestamp: string }> {
     try {
+      if (!requestCloudFallbackConsent()) {
+        throw new Error('Cloud AI fallback was not approved. Your query was not sent.');
+      }
       // Ensure we have a token for the search request
       let token = this.getToken();
 
       // If no token, try to get a guest token
       if (!token) {
-        try {
-          const guestResponse = await this.createGuestToken();
-          token = guestResponse.data.token;
-          localStorage.setItem('token', token);
-        } catch (guestError) {
-                  }
+        const guestResponse = await this.createGuestToken();
+        token = guestResponse.data.token;
+        localStorage.setItem('guestToken', token);
       }
 
       return await this.request('/ai/search', {
@@ -325,7 +249,7 @@ class ApiService {
         body: JSON.stringify({ query }),
       });
     } catch (error) {
-      if (error instanceof Error && error.message === 'API_FALLBACK') {
+      if (this.shouldUseMock(error)) {
         // Fallback to mock response
         return {
           response: `This is a mock response to your query: "${query}". The backend AI service is not available, but in a real implementation, this would provide intelligent answers using Gemini AI.`,

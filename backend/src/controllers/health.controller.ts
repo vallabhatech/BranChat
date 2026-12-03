@@ -193,7 +193,11 @@ export class HealthController {
       const startTime = Date.now();
       
       // Simple ping to database
-      await mongoose.connection.db.admin().ping();
+      const database = mongoose.connection.db;
+      if (!database) {
+        throw new Error('Database connection is not ready');
+      }
+      await database.admin().ping();
       
       const responseTime = Date.now() - startTime;
       

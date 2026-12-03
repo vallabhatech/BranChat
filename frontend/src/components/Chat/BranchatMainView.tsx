@@ -593,6 +593,9 @@ export function BranchatMainView({
         });
 
         onConversationChange();
+        if (!result.assistantMessage) {
+          showToast('Your message was saved, but BranChat could not generate a reply. Try again in a moment.', 'error');
+        }
       } else {
         console.error('❌ Failed to send message');
         // Remove the temp message on error
@@ -600,6 +603,7 @@ export function BranchatMainView({
       }
     } catch (error) {
       console.error('❌ Error sending message:', error);
+      showToast(error instanceof Error ? error.message : 'Could not send your message. Please try again.', 'error');
       // Remove the temp message on error
       setMessages(prev => prev.filter(m => m.id !== tempUserMessage.id));
     } finally {
@@ -644,8 +648,17 @@ export function BranchatMainView({
     }
 
     try {
-      // Always create a new SubChat when this function is called
-      const mockSubChatId = `subchat_${Date.now()}`;
+      const { apiService } = await import('../../lib/api');
+      const contextMessage = [
+        `Parent message: ${parentMessage.content}`,
+        selectedText ? `Selected text: ${selectedText}` : '',
+      ].filter(Boolean).join('\n\n');
+      const result = await apiService.createSubChat({
+        conversationId,
+        parentMessageId: messageId,
+        contextMessage,
+        title: selectedText ? `Branch: ${selectedText.slice(0, 60)}` : undefined,
+      });
 
       // Reset all subchat state before opening new one
       setIsSubChatLoading(false);
@@ -655,15 +668,16 @@ export function BranchatMainView({
       setSubChatMergedSummary('');
       
       // Then set the new subchat data
-      setCurrentSubChatId(mockSubChatId);
+      setCurrentSubChatId(result.data.id);
       setSubChatParentMessage(parentMessage);
       setSubChatParentMessageId(messageId);
       setSubChatSelectedText(selectedText || '');
       setSubChatOpen(true);
 
-      console.log('✨ Created new SubChat:', mockSubChatId);
+      console.log('Created SubChat:', result.data.id);
     } catch (error) {
       console.error('❌ Error opening SubChat:', error);
+      showToast(error instanceof Error ? error.message : 'Could not open this branch.', 'error');
     }
   };
 
@@ -716,83 +730,35 @@ export function BranchatMainView({
     setIsSubChatLoading(true);
 
     try {
-      // Create mock user message
-      const userMessage: Message = {
-        id: `subchat_user_${Date.now()}`,
+      const { apiService } = await import('../../lib/api');
+      const result = await apiService.sendSubChatMessage(currentSubChatId, content);
+      const toMessage = (message: {
+        id: string;
+        role: Message['role'];
+        content: string;
+        createdAt?: string;
+        metadata?: Message['metadata'];
+      }): Message => ({
+        id: message.id,
         conversation_id: currentSubChatId,
-        role: 'user',
-        content,
+        role: message.role,
+        content: message.content,
         is_summary: false,
         summary_details: null,
-        created_at: new Date().toISOString(),
-      };
+        created_at: message.createdAt || new Date().toISOString(),
+        metadata: message.metadata,
+      });
 
-      // Add user message immediately
-      setSubChatMessages(prev => [...prev, userMessage]);
-
-      // Create SubChat-specific context that focuses on selected text
-      const subChatContext = createSubChatContext(content, subChatSelectedText, subChatParentMessage.content, messages);
-
-      try {
-        // For SubChat, use the backend API but with a separate subchat endpoint
-        // This gets AI responses without saving to the main conversation
-
-
-        const { apiService } = await import('../../lib/api');
-
-        // Try to use the subchat API if available, otherwise use search API as fallback
-        let aiResponse = '';
-
-        try {
-          // Create a focused query for the AI that includes context
-          const contextualQuery = `Context: "${subChatParentMessage.content.substring(0, 200)}${subChatParentMessage.content.length > 200 ? '...' : ''}"\n\nSelected text: "${subChatSelectedText}"\n\nQuestion: ${content}`;
-
-          const searchResult = await apiService.searchQuery(contextualQuery);
-          aiResponse = searchResult.response;
-
-
-        } catch (searchError) {
-
-          aiResponse = generateSubChatResponse(content, subChatSelectedText, subChatParentMessage.content, messages);
-        }
-
-        const assistantMessage: Message = {
-          id: `subchat_assistant_${Date.now()}`,
-          conversation_id: currentSubChatId,
-          role: 'assistant',
-          content: aiResponse,
-          is_summary: false,
-          summary_details: null,
-          created_at: new Date().toISOString(),
-        };
-
-        setSubChatMessages(prev => [...prev, assistantMessage]);
-      } catch (apiError) {
-        // Use fallback response generation
-
-        // Generate SubChat-focused response as fallback
-        const subChatResponse = generateSubChatResponse(content, subChatSelectedText, subChatParentMessage.content, messages);
-
-        const assistantMessage: Message = {
-          id: `subchat_assistant_${Date.now()}`,
-          conversation_id: currentSubChatId,
-          role: 'assistant',
-          content: subChatResponse,
-          is_summary: false,
-          summary_details: null,
-          created_at: new Date().toISOString(),
-        };
-
-        setSubChatMessages(prev => [...prev, assistantMessage]);
+      const savedMessages = [result.data.userMessage];
+      if (result.data.assistantMessage) savedMessages.push(result.data.assistantMessage);
+      setSubChatMessages(previous => [...previous, ...savedMessages.map(toMessage)]);
+      if (!result.data.assistantMessage) {
+        showToast('Your branch message was saved, but the AI provider did not return a reply.', 'error');
       }
-
-      // IMPORTANT: SubChat messages are NEVER saved to the main conversation
-      // They exist only in component state and are used for context after merging
-
-      setIsSubChatLoading(false);
-
     } catch (error) {
       console.error('❌ Error sending SubChat message:', error);
+      showToast(error instanceof Error ? error.message : 'Could not send the branch message.', 'error');
+    } finally {
       setIsSubChatLoading(false);
     }
   };
@@ -862,7 +828,7 @@ export function BranchatMainView({
   // Build enhanced context from multiple sources
   const buildEnhancedContext = (mainMessages: Message[]): string => {
 
-    let contextSections: string[] = [];
+    const contextSections: string[] = [];
 
     // Method 1: Use mergedSubChatHistories (from state/localStorage - includes global histories)
     if (mergedSubChatHistories.length > 0) {
@@ -1017,7 +983,7 @@ ${conversation?.use_previous_knowledge
         return '';
       }
 
-      let contextSections: string[] = [];
+      const contextSections: string[] = [];
 
       // Limit to most recent 5 conversations to avoid overwhelming the context
       const recentKnowledge = previousKnowledge
@@ -1125,52 +1091,30 @@ Total Previous Conversations Available: ${previousKnowledge.length}
     setIsMerging(true);
 
     try {
-      // Simulate merge process with delay
-      await new Promise(resolve => setTimeout(resolve, 2000));
+      const { apiService } = await import('../../lib/api');
+      const mergeResult = await apiService.mergeSubChat(currentSubChatId);
+      const summary = mergeResult.data.summary.summary;
+      const detailedSummary = [
+        summary,
+        ...(mergeResult.data.summary.actions || []).map(action => `- ${action}`),
+        ...(mergeResult.data.summary.artifacts || []).map(artifact => `- ${artifact}`),
+        mergeResult.data.summary.keywords?.length
+          ? `Topics: ${mergeResult.data.summary.keywords.join(', ')}`
+          : '',
+      ].filter(Boolean).join('\n');
+      const userMessages = subChatMessages.filter(message => message.role === 'user');
 
-      // Generate detailed summary from SubChat messages
-      const userMessages = subChatMessages.filter(m => m.role === 'user');
-      const assistantMessages = subChatMessages.filter(m => m.role === 'assistant');
-
-      let summary = '';
-      let detailedSummary = '';
-
-      if (userMessages.length === 0) {
-        summary = 'SubChat was opened but no questions were asked.';
-        detailedSummary = summary;
-      } else if (userMessages.length === 1) {
-        const question = userMessages[0].content;
-        const answer = assistantMessages[0]?.content || 'No response recorded';
-        summary = `Asked: "${question.length > 60 ? question.substring(0, 60) + '...' : question}" - Received detailed clarification.`;
-        detailedSummary = `Question: "${question}"\nKey points from response: ${answer.substring(0, 150)}${answer.length > 150 ? '...' : ''}`;
-      } else {
-        const topics = userMessages.map(m => m.content.substring(0, 30) + (m.content.length > 30 ? '...' : '')).join('", "');
-        summary = `Discussed: "${topics}" - Covered ${userMessages.length} questions with detailed responses.`;
-
-        // Create a more detailed summary for context
-        const keyPoints = userMessages.map((q, i) => {
-          const answer = assistantMessages[i];
-          return `Q${i + 1}: ${q.content.substring(0, 50)}${q.content.length > 50 ? '...' : ''}\nA${i + 1}: ${answer ? answer.content.substring(0, 100) : 'No response'}${answer && answer.content.length > 100 ? '...' : ''}`;
-        }).join('\n\n');
-
-        detailedSummary = `Multiple questions discussed:\n${keyPoints}`;
-      }
-
-      // Check if we're updating an existing subchat or creating a new one
       const existingIndex = mergedSubChatHistories.findIndex(h => h.id === currentSubChatId);
-      
-      // Store SubChat history for future context enhancement (summary + messages for reopening)
       const subChatHistory = {
         id: currentSubChatId,
         parentMessageId: subChatParentMessageId,
         selectedText: subChatSelectedText,
-        // Store both brief summary (for UI) and detailed summary (for context)
         summary: summary,
         detailedSummary: detailedSummary,
         questionCount: userMessages.length,
         topics: userMessages.map(m => m.content.substring(0, 30)).join(', '),
         mergedAt: new Date().toISOString(),
-        messages: subChatMessages // Store the actual messages so we can reopen the subchat
+        messages: subChatMessages,
       };
 
       let updatedHistories;
@@ -1185,18 +1129,11 @@ Total Previous Conversations Available: ${previousKnowledge.length}
         console.log('✨ Created new SubChat history:', currentSubChatId);
       }
       
-      // Persist the updated histories immediately
-      if (conversationId) {
-        saveSubChatHistories(conversationId, updatedHistories);
-      }
-      
-      // Update state immediately (no delay needed)
+      saveSubChatHistories(conversationId, updatedHistories);
       setMergedSubChatHistories(updatedHistories);
-      
-      // Context is now immediately available
 
-      // SubChat context saved successfully
-      // Summary cards will be displayed automatically via subChatHistories prop
+      setSubChatMergedSummary(summary);
+      await loadConversationWithMessages();
 
       // Clean up SubChat state
       setSubChatOpen(false);
@@ -1208,13 +1145,11 @@ Total Previous Conversations Available: ${previousKnowledge.length}
       setIsSubChatReadOnly(false);
       setSubChatMergedSummary('');
 
-      showToast('SubChat merged successfully - Context saved globally for all conversations', 'success');
+      showToast('Branch merged into the conversation.', 'success');
       onConversationChange();
-
-      // SubChat merged successfully
     } catch (error) {
       console.error('❌ Error merging SubChat:', error);
-      showToast('Failed to merge SubChat', 'error');
+      showToast(error instanceof Error ? error.message : 'Failed to merge branch.', 'error');
     } finally {
       setIsMerging(false);
     }

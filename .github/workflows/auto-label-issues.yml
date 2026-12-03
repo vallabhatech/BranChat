@@ -60,17 +60,37 @@ jobs:
       
       - name: Auto Label Issues
         uses: actions/github-script@v7
+        env:
+          DRY_RUN: ${{ inputs.dry_run }}
+          ISSUE_LIMIT: ${{ inputs.limit }}
+          ISSUES_SINCE: ${{ inputs.since }}
+          REMOVE_TRIAGE: ${{ inputs.remove_triage }}
+          CONFIDENCE_THRESHOLD: ${{ inputs.confidence_threshold }}
         with:
           script: |
             const { loadRules } = require('./.github/scripts/rules.js');
             const { autoLabelIssues } = require('./.github/scripts/auto-label-issues.js');
-            
+
+            const limit = Number(process.env.ISSUE_LIMIT || 50);
+            const confidenceThreshold = Number(process.env.CONFIDENCE_THRESHOLD || 35);
+            if (!Number.isInteger(limit) || limit < 0) {
+              throw new Error('Issue limit must be a non-negative integer.');
+            }
+            if (!Number.isFinite(confidenceThreshold) || confidenceThreshold < 0 || confidenceThreshold > 100) {
+              throw new Error('Confidence threshold must be between 0 and 100.');
+            }
+            const since = process.env.ISSUES_SINCE || '';
+            const sinceTimestamp = since ? Date.parse(`${since}T00:00:00Z`) : 0;
+            if (since && (!/^\d{4}-\d{2}-\d{2}$/.test(since) || Number.isNaN(sinceTimestamp) || new Date(sinceTimestamp).toISOString().slice(0, 10) !== since)) {
+              throw new Error('Since must be a valid date in YYYY-MM-DD format.');
+            }
+
             const config = {
-              dryRun: ${{ inputs.dry_run }},
-              limit: ${{ inputs.limit }},
-              since: '${{ inputs.since }}',
-              removeTriage: ${{ inputs.remove_triage }},
-              confidenceThreshold: ${{ inputs.confidence_threshold }},
+              dryRun: process.env.DRY_RUN === 'true',
+              limit,
+              since,
+              removeTriage: process.env.REMOVE_TRIAGE !== 'false',
+              confidenceThreshold,
               maxLabelsPerIssue: 5,
               verboseLogging: true,
               maxRetries: 3,
