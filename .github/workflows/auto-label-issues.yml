@@ -56,7 +56,7 @@ jobs:
     
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
       
       - name: Auto Label Issues
         uses: actions/github-script@v7
@@ -66,6 +66,7 @@ jobs:
           ISSUES_SINCE: ${{ inputs.since }}
           REMOVE_TRIAGE: ${{ inputs.remove_triage }}
           CONFIDENCE_THRESHOLD: ${{ inputs.confidence_threshold }}
+        uses: actions/github-script@v9
         with:
           script: |
             const { loadRules } = require('./.github/scripts/rules.js');
